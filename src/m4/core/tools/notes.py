@@ -7,10 +7,14 @@ Tools:
 - search_notes: Full-text search with result snippets
 - get_note: Retrieve a single note by ID
 - list_patient_notes: List available notes for a patient (metadata only)
+- extract_query_evidence: Extract minimal evidence for an arbitrary query from given text
 """
 
 from dataclasses import dataclass
 from enum import Enum
+import json
+import re
+from typing import List
 
 from m4.core.backends import get_backend
 from m4.core.datasets import DatasetDefinition, Modality
@@ -52,6 +56,19 @@ class ListPatientNotesInput(ToolInput):
     note_type: str = "all"  # discharge, radiology, or all
     limit: int = 20
 
+@dataclass
+class ExtractQueryEvidenceInput(ToolInput):
+    """Input for extract_query_evidence tool.
+
+    This tool is query- and text-driven (no DB access required).
+    It is intended to be used after retrieving note text via get_note()
+    or any other mechanism.
+    """
+
+    query: str
+    text: str
+    return_json: bool = False
+    max_evidence_lines: int = 6
 
 # Tool implementations
 class SearchNotesTool:
@@ -139,11 +156,11 @@ class SearchNotesTool:
         """Get table names for a note type."""
         note_type = note_type.lower()
         if note_type == "discharge":
-            return ["discharge"]
+            return ["note_discharge"]
         elif note_type == "radiology":
-            return ["radiology"]
+            return ["note_radiology"]
         elif note_type == "all":
-            return ["discharge", "radiology"]
+            return ["note_discharge", "note_radiology"]
         return []
 
     def is_compatible(self, dataset: DatasetDefinition) -> bool:
@@ -182,7 +199,7 @@ class GetNoteTool:
         note_id = params.note_id.replace("'", "''")
 
         # Try both tables since we may not know which one contains the note
-        for table in ["discharge", "radiology"]:
+        for table in ["note_discharge", "note_radiology"]:
             sql = f"""
                 SELECT
                     note_id,
@@ -299,12 +316,137 @@ class ListPatientNotesTool:
         """Get table names for a note type."""
         note_type = note_type.lower()
         if note_type == "discharge":
-            return ["discharge"]
+            return ["note_discharge"]
         elif note_type == "radiology":
-            return ["radiology"]
+            return ["note_radiology"]
         elif note_type == "all":
-            return ["discharge", "radiology"]
+            return ["note_discharge", "note_radiology"]
         return []
+
+    def is_compatible(self, dataset: DatasetDefinition) -> bool:
+        """Check compatibility."""
+        if self.supported_datasets and dataset.name not in self.supported_datasets:
+            return False
+        if not self.required_modalities.issubset(dataset.modalities):
+            return False
+        return True
+
+class ExtractQueryEvidenceTool:
+    """Tool for extracting minimal evidence for an arbitrary query from provided text.
+
+    **Important:** This is intentionally DB-agnostic. It does not read from tables.
+    You pass the text in, and it returns:
+      - decision: Yes / No / Unclear
+      - evidence: minimal lines/spans from the text that support the decision
+
+    Today this tool provides a lightweight heuristic fallback.
+    Later we can swap the core logic to an LLM-backed implementation (Gemini proxy),
+    while keeping this tool's interface stable.
+    """
+
+    name = "extract_query_evidence"
+    description = (
+        "Given a free-text query and a clinical note text, decide Yes/No/Unclear "
+        "and extract minimal supporting evidence from the note."
+    )
+    input_model = ExtractQueryEvidenceInput
+    output_model = ToolOutput
+
+    # This tool is logically tied to clinical notes usage, but it does not require DB access.
+    # Still, keep NOTES modality so ToolSelector can gate it consistently with notes workflows.
+    required_modalities: frozenset[Modality] = frozenset({Modality.NOTES})
+    supported_datasets: frozenset[str] | None = None
+
+    _NEGATIONS = re.compile(
+        r"\b(no|not|denies|deny|without|none|never|held|stop|stopped|discontinued|dc'd|d/c)\b",
+        re.IGNORECASE,
+    )
+    _AFFIRMATIONS = re.compile(
+        r"\b(started|start|continue|continued|on|receiving|given|administered|resume|resumed|titrate|titrated|feeds|feeding)\b",
+        re.IGNORECASE,
+    )
+
+    def invoke(
+        self, dataset: DatasetDefinition, params: ExtractQueryEvidenceInput
+    ) -> ToolOutput:
+        """Extract evidence spans/lines and decide Yes/No/Unclear (heuristic fallback)."""
+
+        # Basic input validation
+        query = (params.query or "").strip()
+        text = params.text or ""
+        if not query:
+            return ToolOutput(result="**Error:** query is empty.")
+        if not text.strip():
+            return ToolOutput(result="**Error:** text is empty.")
+
+        # 1) Extract candidate lines
+        evidence_lines = self._extract_candidate_lines(query, text, params.max_evidence_lines)
+
+        # 2) Decide label using simple heuristics
+        decision = self._decide(query, evidence_lines)
+
+        # 3) Format output
+        if params.return_json:
+            payload = {
+                "decision": decision,
+                "query": query,
+                "evidence": evidence_lines,
+                "method": "heuristic_fallback",
+            }
+            return ToolOutput(result=json.dumps(payload, ensure_ascii=False))
+
+        # Human-readable
+        evidence_block = "\n".join(f"- {line}" for line in evidence_lines) if evidence_lines else "- (no relevant spans found)"
+        out = (
+            f"**Decision:** {decision}\n"
+            f"**Query:** {query}\n"
+            f"**Evidence:**\n{evidence_block}\n\n"
+            f"_Method: heuristic_fallback (LLM-backed extraction can replace this later without changing the interface)._"
+        )
+        return ToolOutput(result=out)
+
+    def _extract_candidate_lines(self, query: str, text: str, k: int) -> List[str]:
+        """Return up to k lines that appear relevant to the query (simple lexical match)."""
+        # Tokenize query into keywords (very conservative)
+        q = re.sub(r"[^a-zA-Z0-9\s\-_/]", " ", query).strip()
+        tokens = [t.lower() for t in q.split() if len(t) >= 3]
+        tokens = tokens[:12]  # avoid overly broad token lists
+
+        # Split into lines and scan
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        hits: List[str] = []
+
+        if not tokens:
+            # If query is too short / no tokens, just return first few lines
+            return lines[: min(k, len(lines))]
+
+        for ln in lines:
+            low = ln.lower()
+            if any(tok in low for tok in tokens):
+                hits.append(ln)
+                if len(hits) >= k:
+                    break
+
+        return hits
+
+    def _decide(self, query: str, evidence_lines: List[str]) -> str:
+        """Decide Yes/No/Unclear based on extracted evidence lines."""
+        if not evidence_lines:
+            # absence of evidence isn't evidence of absence
+            return "Unclear"
+
+        joined = " ".join(evidence_lines)
+
+        # If strong negation cues dominate, lean No
+        if self._NEGATIONS.search(joined) and not self._AFFIRMATIONS.search(joined):
+            return "No"
+
+        # If affirmative cues exist and negation is not dominant, lean Yes
+        if self._AFFIRMATIONS.search(joined) and not self._NEGATIONS.search(joined):
+            return "Yes"
+
+        # Mixed cues or ambiguous mention
+        return "Unclear"
 
     def is_compatible(self, dataset: DatasetDefinition) -> bool:
         """Check compatibility."""

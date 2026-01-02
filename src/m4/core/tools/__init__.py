@@ -16,6 +16,7 @@ from m4.core.tools.management import (
     SetDatasetTool,
 )
 from m4.core.tools.notes import (
+    ExtractQueryEvidenceTool, 
     GetNoteTool,
     ListPatientNotesTool,
     SearchNotesTool,
@@ -69,6 +70,7 @@ def init_tools() -> None:
         ToolRegistry.register(SearchNotesTool())
         ToolRegistry.register(GetNoteTool())
         ToolRegistry.register(ListPatientNotesTool())
+        ToolRegistry.register(ExtractQueryEvidenceTool())
 
         _tools_initialized = True
 
@@ -88,6 +90,7 @@ def reset_tools() -> None:
 
 __all__ = [
     "CompatibilityResult",
+    "ExtractQueryEvidenceTool",
     "ExecuteQueryTool",
     "GetDatabaseSchemaTool",
     "GetNoteTool",

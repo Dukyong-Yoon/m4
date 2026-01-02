@@ -54,6 +54,7 @@ _MCP_TOOL_NAMES = frozenset(
         "search_notes",
         "get_note",
         "list_patient_notes",
+        "extract_query_evidence",
     }
 )
 
@@ -260,7 +261,7 @@ def list_patient_notes(
     note_type: str = "all",
     limit: int = 20,
 ) -> str:
-    """📋 List available clinical notes for a patient.
+    """List available clinical notes for a patient.
 
     Returns note metadata (IDs, types, lengths) without full text.
     Use get_note(note_id) to retrieve specific notes.
@@ -292,6 +293,57 @@ def list_patient_notes(
         ),
     ).result
 
+@mcp.tool()
+@require_oauth2
+def extract_query_evidence(
+    query: str,
+    text: str,
+    *,
+    return_json: bool = False,
+) -> str:
+    """Extract evidence for an arbitrary query from a given note text, then decide Yes/No/Unclear.
+
+    This is a *semantic* (LLM-assisted) utility tool meant to complement `search_notes()`:
+    - Use `search_notes()` to find candidate notes/snippets cheaply.
+    - Use `get_note()` (or other means) to obtain the full note text.
+    - Use this tool to determine whether the note supports the query and to extract minimal evidence.
+
+    Args:
+        query: The clinical question / concept to look for (free text).
+        text: The note text to analyze (full or partial).
+        return_json: If True, return a JSON string with structured fields.
+            If False (default), return a human-readable formatted string.
+
+    Returns:
+        Decision (Yes/No/Unclear) and minimal supporting evidence spans.
+    """
+    dataset = DatasetRegistry.get_active()
+
+    # Proactive capability check (tool remains registered; compatibility enforced per-call)
+    result = _tool_selector.check_compatibility("extract_query_evidence", dataset)
+    if not result.compatible:
+        return result.error_message
+
+    # Lazy import to avoid breaking server boot before the tool/input class lands.
+    # The actual business logic must live in m4.core.tools (per architecture).
+    try:
+        from m4.core.tools.notes import ExtractQueryEvidenceInput
+    except Exception as e:  # pragma: no cover
+        return (
+            "extract_query_evidence is not available in this build yet. "
+            "The MCP surface is prepared, but the underlying tool implementation is missing.\n"
+            f"Details: {type(e).__name__}: {e}"
+        )
+
+    tool = ToolRegistry.get("extract_query_evidence")
+    return tool.invoke(
+        dataset,
+        ExtractQueryEvidenceInput(
+            query=query,
+            text=text,
+            return_json=return_json,
+        ),
+    ).result
 
 def main():
     """Main entry point for MCP server."""

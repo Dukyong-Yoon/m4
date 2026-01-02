@@ -204,6 +204,11 @@ class ToolSelector:
                 error_message=f"**Error:** Unknown tool `{tool_name}`.",
             )
 
+        # NOTE (Policy):
+        # For extract_query_evidence, we only gate by modalities (Option A).
+        # We intentionally do NOT require LLM configuration here, because the tool
+        # can run in heuristic_fallback mode when no LLM is configured.
+
         # Use existing compatibility check
         if self.is_tool_available(tool_name, dataset):
             logger.debug(
