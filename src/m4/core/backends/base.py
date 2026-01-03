@@ -7,6 +7,7 @@ the actual database implementations (DuckDB, BigQuery, etc.).
 
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
+from typing import Any
 
 from m4.config import logger
 from m4.core.datasets import DatasetDefinition
@@ -124,6 +125,14 @@ class Backend(Protocol):
             handled at the tool layer before queries reach the backend.
         """
         ...
+
+    def execute_query_rows(self, sql_query: str, dataset: DatasetDefinition) -> list[dict[str, Any]]:
+        """Execute a SELECT query and return structured rows.
+
+        This is intended for server-side programmatic access (e.g., fetching note text
+        internally) and should return a list of dictionaries keyed by column name.
+        """
+        raise NotImplementedError("execute_query_rows is not implemented for this backend.")
 
     def get_table_list(self, dataset: DatasetDefinition) -> list[str]:
         """Get list of available tables in the dataset.

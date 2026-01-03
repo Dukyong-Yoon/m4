@@ -1,4 +1,5 @@
-"""M4 Core Tools - Tool protocol and registry.
+"""
+M4 Core Tools - Tool protocol and registry.
 
 This package provides the tool abstraction layer for M4:
 - Tool protocol: Interface for all M4 tools
@@ -16,14 +17,13 @@ from m4.core.tools.management import (
     SetDatasetTool,
 )
 from m4.core.tools.notes import (
-    ExtractQueryEvidenceTool, 
+    ExtractQueryEvidenceTool,
+    ExtractQueryEvidenceFromNoteTool,
     GetNoteTool,
     ListPatientNotesTool,
     SearchNotesTool,
 )
 from m4.core.tools.registry import CompatibilityResult, ToolRegistry, ToolSelector
-
-# Import tool classes for registration
 from m4.core.tools.tabular import (
     ExecuteQueryTool,
     GetDatabaseSchemaTool,
@@ -41,46 +41,35 @@ def init_tools() -> None:
     This function registers all tool classes with the ToolRegistry.
     It is idempotent and thread-safe - calling it multiple times or
     from multiple threads has no additional effect.
-
-    This should be called during application startup, before the MCP
-    server begins accepting requests.
-
-    Example:
-        from m4.core.tools import init_tools
-        init_tools()  # Register all tools
     """
     global _tools_initialized
 
     with _tools_lock:
-        # Check if already initialized AND tools are registered
-        # (handles case where registry was reset but flag is still True)
+        # If already initialized and registry is populated, do nothing
         if _tools_initialized and ToolRegistry.list_all():
             return
 
-        # Register management tools (always available)
+        # Management tools
         ToolRegistry.register(ListDatasetsTool())
         ToolRegistry.register(SetDatasetTool())
 
-        # Register tabular data tools
+        # Tabular data tools
         ToolRegistry.register(GetDatabaseSchemaTool())
         ToolRegistry.register(GetTableInfoTool())
         ToolRegistry.register(ExecuteQueryTool())
 
-        # Register clinical notes tools
+        # Clinical notes tools
         ToolRegistry.register(SearchNotesTool())
         ToolRegistry.register(GetNoteTool())
         ToolRegistry.register(ListPatientNotesTool())
         ToolRegistry.register(ExtractQueryEvidenceTool())
+        ToolRegistry.register(ExtractQueryEvidenceFromNoteTool())
 
         _tools_initialized = True
 
 
 def reset_tools() -> None:
-    """Reset the tool registry and initialization state.
-
-    This is primarily useful for testing to ensure a clean state
-    between test runs. Thread-safe.
-    """
+    """Reset the tool registry and initialization state (for testing)."""
     global _tools_initialized
 
     with _tools_lock:
@@ -89,21 +78,31 @@ def reset_tools() -> None:
 
 
 __all__ = [
+    # Registry / selector
     "CompatibilityResult",
-    "ExtractQueryEvidenceTool",
-    "ExecuteQueryTool",
-    "GetDatabaseSchemaTool",
-    "GetNoteTool",
-    "GetTableInfoTool",
-    "ListDatasetsTool",
-    "ListPatientNotesTool",
-    "SearchNotesTool",
-    "SetDatasetTool",
-    "Tool",
-    "ToolInput",
-    "ToolOutput",
     "ToolRegistry",
     "ToolSelector",
     "init_tools",
     "reset_tools",
+
+    # Base classes
+    "Tool",
+    "ToolInput",
+    "ToolOutput",
+
+    # Management tools
+    "ListDatasetsTool",
+    "SetDatasetTool",
+
+    # Tabular tools
+    "GetDatabaseSchemaTool",
+    "GetTableInfoTool",
+    "ExecuteQueryTool",
+
+    # Notes tools
+    "SearchNotesTool",
+    "GetNoteTool",
+    "ListPatientNotesTool",
+    "ExtractQueryEvidenceTool",
+    "ExtractQueryEvidenceFromNoteTool",
 ]

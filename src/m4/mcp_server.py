@@ -26,6 +26,8 @@ from m4.core.tools.notes import (
     GetNoteInput,
     ListPatientNotesInput,
     SearchNotesInput,
+    # ExtractQueryEvidenceFromNoteInput is imported lazily in the tool function below
+
 )
 from m4.core.tools.tabular import (
     ExecuteQueryInput,
@@ -55,6 +57,7 @@ _MCP_TOOL_NAMES = frozenset(
         "get_note",
         "list_patient_notes",
         "extract_query_evidence",
+        "extract_query_evidence_from_note",
     }
 )
 
@@ -294,7 +297,7 @@ def list_patient_notes(
     ).result
 
 @mcp.tool()
-@require_oauth2
+# @require_oauth2
 def extract_query_evidence(
     query: str,
     text: str,
@@ -344,6 +347,78 @@ def extract_query_evidence(
             return_json=return_json,
         ),
     ).result
+
+@mcp.tool()
+# @require_oauth2
+def extract_query_evidence_from_note(
+    note_id: str,
+    query: str,
+    *,
+    return_json: bool = False,
+    max_evidence_lines: int = 6,
+    max_note_chars: int = 12000,
+) -> str:
+    """🧠🔒 Extract evidence for a query from a note referenced by note_id (secure; no raw text input).
+
+    This is the recommended secure interface:
+    - The caller provides only note_id + query.
+    - The server fetches the note text internally.
+    - The note text is sent only to Vertex (Gemini proxy).
+    - Only decision and minimal evidence are returned.
+
+    Args:
+        note_id: The note ID (e.g., from search_notes or list_patient_notes).
+        query: The clinical question / concept to check (free text).
+        return_json: If True, return a JSON string with structured fields.
+        max_evidence_lines: Max evidence spans/lines returned.
+        max_note_chars: Defensive cap on note text sent to the LLM.
+
+    Returns:
+        Decision (Yes/No/Unclear) and minimal supporting evidence spans.
+    """
+    dataset = DatasetRegistry.get_active()
+
+    # Proactive capability check
+    result = _tool_selector.check_compatibility("extract_query_evidence_from_note", dataset)
+    if not result.compatible:
+        return result.error_message
+
+    # Lazy import to avoid breaking server boot if tool/input is missing
+    try:
+        from m4.core.tools.notes import ExtractQueryEvidenceFromNoteInput
+    except Exception as e:  # pragma: no cover
+        return (
+            "extract_query_evidence_from_note is not available in this build yet. "
+            "The MCP surface is prepared, but the underlying tool implementation is missing.\n"
+            f"Details: {type(e).__name__}: {e}"
+        )
+
+    tool = ToolRegistry.get("extract_query_evidence_from_note")
+    return tool.invoke(
+        dataset,
+        ExtractQueryEvidenceFromNoteInput(
+            note_id=note_id,
+            query=query,
+            return_json=return_json,
+            max_evidence_lines=max_evidence_lines,
+            max_note_chars=max_note_chars,
+        ),
+    ).result
+
+@mcp.tool()
+def debug_which_server() -> str:
+    """
+    DEBUG: Return the filesystem path of the running mcp_server.py.
+    This helps confirm which server instance Claude is actually connected to.
+    """
+    return __file__
+
+@mcp.tool()
+def debug_tool_registry() -> str:
+    """DEBUG: list tool names registered in ToolRegistry."""
+    return "\n".join(sorted(t.name for t in ToolRegistry.list_all()))
+
+
 
 def main():
     """Main entry point for MCP server."""

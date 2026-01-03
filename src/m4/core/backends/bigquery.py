@@ -177,6 +177,12 @@ class BigQueryBackend:
                 error=sanitize_error_message(e, self.name),
             )
 
+    def execute_query_rows(self, sql_query: str, dataset: DatasetDefinition) -> list[dict[str, Any]]:
+        raise NotImplementedError(
+            "execute_query_rows is not implemented for BigQueryBackend yet. "
+            "Implement row-returning query for secure server-side note text retrieval."
+        )
+
     def get_table_list(self, dataset: DatasetDefinition) -> list[str]:
         """Get list of available tables in the dataset.
 

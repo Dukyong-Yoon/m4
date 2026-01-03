@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 
 import duckdb
+from typing import Any
 
 from m4.config import get_default_database_path
 from m4.core.backends.base import (
@@ -166,6 +167,25 @@ class DuckDBBackend:
                 data="",
                 error=sanitize_error_message(e, self.name),
             )
+
+    def execute_query_rows(self, sql_query: str, dataset: DatasetDefinition) -> list[dict[str, Any]]:
+        """Execute a SELECT query and return structured rows as list[dict]."""
+        conn = self._connect(dataset)
+
+        # Prefer DataFrame because it carries column names reliably
+        try:
+            df = conn.execute(sql_query).fetchdf()
+            # pandas DataFrame -> list[dict]
+            return df.to_dict(orient="records")
+        except Exception:
+            # Fallback: fetchall + description
+            cur = conn.execute(sql_query)
+            cols = [d[0] for d in (cur.description or [])]
+            rows = cur.fetchall()
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                out.append({cols[i]: r[i] for i in range(len(cols))})
+            return out
 
     def get_table_list(self, dataset: DatasetDefinition) -> list[str]:
         """Get list of available tables in the dataset.
