@@ -16,7 +16,12 @@ Tool Surface:
     capability checking before tool invocation.
 """
 
+from typing import TYPE_CHECKING, Optional
+
 from fastmcp import FastMCP
+
+if TYPE_CHECKING:
+    from m4.utils.llm_adapter import LLMAdapter
 
 from m4.auth import init_oauth2, require_oauth2
 from m4.core.datasets import DatasetRegistry
@@ -29,6 +34,7 @@ from m4.core.tools.notes import (
     # ExtractQueryEvidenceFromNoteInput is imported lazily in the tool function below
 
 )
+from m4.core.tools.ask_query import AskQueryInput
 from m4.core.tools.tabular import (
     ExecuteQueryInput,
     GetDatabaseSchemaInput,
@@ -53,6 +59,7 @@ _MCP_TOOL_NAMES = frozenset(
         "get_database_schema",
         "get_table_info",
         "execute_query",
+        "ask_query",
         "search_notes",
         "get_note",
         "list_patient_notes",
@@ -60,6 +67,9 @@ _MCP_TOOL_NAMES = frozenset(
         "extract_query_evidence_from_note",
     }
 )
+
+# Module-level cache for LLM client (reused across ask_query calls)
+_llm_adapter_cache: Optional["LLMAdapter"] = None  # type: ignore[type-arg]
 
 
 # ==========================================
@@ -179,6 +189,77 @@ def execute_query(sql_query: str) -> str:
 
     tool = ToolRegistry.get("execute_query")
     return tool.invoke(dataset, ExecuteQueryInput(sql_query=sql_query)).result
+
+
+@mcp.tool()
+@require_oauth2
+def ask_query(
+    question: str,
+    context: dict | None = None,
+    run_full: bool = False,
+) -> str:
+    """💬 Answer a natural language question by generating and executing SQL queries.
+    
+    This tool uses LLM to generate SQL queries from natural language questions,
+    validates them with context inspection, and executes them safely.
+    
+    **When to use:** Use this instead of execute_query when you want to ask
+    questions in natural language rather than writing SQL directly.
+    
+    Args:
+        question: Your question in natural language (e.g., "Show me patients over 65").
+        context: Optional context dictionary with additional information.
+        run_full: If True, execute the full query. If False (default), only show preview.
+    
+    Returns:
+        Query results or clarifying questions if the question needs more context.
+    """
+    dataset = DatasetRegistry.get_active()
+    
+    # Proactive capability check
+    result = _tool_selector.check_compatibility("ask_query", dataset)
+    if not result.compatible:
+        return result.error_message
+    
+    # Lazy import to avoid breaking server boot if LLM is not configured
+    try:
+        from m4.core.tools.ask_query import AskQueryTool
+        from m4.llm.providers.gemini_proxy import GeminiProxyClient
+        from m4.utils.llm_adapter import LLMAdapter
+    except Exception as e:
+        return (
+            "ask_query is not available: LLM dependencies not configured. "
+            "Ensure GEMINI_PROXY_URL is set in your environment.\n"
+            f"Details: {type(e).__name__}: {e}"
+        )
+    
+    # Use cached LLM adapter (reused across calls for performance)
+    global _llm_adapter_cache
+    
+    if _llm_adapter_cache is None:
+        # Initialize LLM client (may return None if not configured)
+        gemini_client = GeminiProxyClient.from_env()
+        if gemini_client is None:
+            return (
+                "ask_query requires LLM configuration. "
+                "Please set GEMINI_PROXY_URL environment variable."
+            )
+        _llm_adapter_cache = LLMAdapter(gemini_client)
+    
+    llm_adapter = _llm_adapter_cache
+    
+    # Get the actual tool instance from registry (reuses core business logic)
+    exec_tool = ToolRegistry.get("execute_query")
+    
+    # Create closure that wraps the tool's invoke method
+    # This avoids OAuth2 decorator / MCP context re-entry issues
+    def _exec_sql(sql: str) -> str:
+        return exec_tool.invoke(dataset, ExecuteQueryInput(sql_query=sql)).result
+    
+    # Initialize and invoke AskQueryTool
+    ask_tool = AskQueryTool(llm_adapter=llm_adapter, execute_query_fn=_exec_sql)
+    output = ask_tool.invoke(dataset, AskQueryInput(question=question, context=context, run_full=run_full))
+    return output.result
 
 
 # ==========================================
